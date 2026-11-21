@@ -1,0 +1,459 @@
+:root {
+  font-family:
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  color-scheme: light;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.setup-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: clamp(1rem, 4vw, 3rem);
+  background: #f5f7fb;
+}
+
+.setup-card {
+  width: 100%;
+  max-width: 36rem;
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.setup-icon {
+  color: #1677ff;
+  font-size: 2rem;
+}
+
+.session-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f5f7fb;
+}
+.login-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 440px);
+  align-items: center;
+  gap: clamp(24px, 6vw, 96px);
+  padding: clamp(24px, 7vw, 112px);
+  background: radial-gradient(ellipse at top left, #e6f4ff, #f5f7fb 70%);
+}
+.login-brand,
+.login-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.login-mark {
+  font-size: 48px;
+  color: #1677ff;
+}
+.login-brand h1.ant-typography {
+  margin-top: 20px;
+  font-size: clamp(32px, 5vw, 56px);
+}
+.login-brand .ant-typography {
+  max-width: 480px;
+}
+.login-caption {
+  color: #526681;
+  line-height: 1.8;
+  margin-top: 32px;
+}
+.login-card {
+  box-shadow: 0 16px 56px #172b4d0d;
+  width: 100%;
+}
+.login-card h2.ant-typography {
+  margin-top: 0;
+}
+.login-help {
+  font-size: 13px;
+  color: #526681;
+  margin: 24px 0 0;
+  text-align: center;
+}
+.auth-alert {
+  margin-bottom: 20px;
+}
+.session-user {
+  margin-top: 24px;
+}
+@media (max-width: 760px) {
+  .login-page {
+    grid-template-columns: minmax(0, 440px);
+    justify-content: center;
+    gap: 24px;
+    padding: 24px 16px;
+  }
+  .login-brand {
+    text-align: center;
+  }
+  .login-brand .ant-typography {
+    margin-inline: auto;
+  }
+  .login-caption {
+    display: none;
+  }
+  .login-mark {
+    font-size: 32px;
+  }
+  .login-brand h1.ant-typography {
+    margin-top: 12px;
+  }
+}
+
+.app-layout {
+  min-height: 100dvh;
+}
+.app-body {
+  min-width: 0;
+}
+.desktop-sidebar {
+  border-right: 1px solid #e5eaf0;
+}
+.app-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 28px 22px;
+  font-size: 22px;
+  font-weight: 750;
+  color: #172b4d;
+}
+.app-brand svg {
+  color: #1677ff;
+  flex-shrink: 0;
+}
+.nav-caption {
+  padding: 12px 24px;
+  color: #526681;
+  font-size: 11px;
+  letter-spacing: 1.4px;
+}
+.soon {
+  margin-left: 8px;
+  font-size: 10px;
+}
+.app-header {
+  background: #fff;
+  padding: 0 32px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid #e5eaf0;
+}
+.header-navigation,
+.header-user {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+.user-name {
+  max-width: 230px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.app-content {
+  padding: 32px;
+  width: 100%;
+  max-width: 1600px;
+  margin-inline: auto;
+}
+.mobile-menu.ant-btn {
+  display: none;
+}
+.page-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  margin-bottom: 24px;
+  min-width: 0;
+}
+.page-heading h1.ant-typography {
+  font-size: clamp(26px, 3vw, 34px);
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+.page-heading .ant-typography {
+  margin-bottom: 0;
+}
+.home-card {
+  max-width: 680px;
+}
+.future-note {
+  margin-top: 24px;
+}
+.client-search {
+  max-width: 620px;
+}
+.search-help {
+  font-size: 13px;
+  color: #526681;
+  margin: 10px 0 24px;
+}
+.desktop-clients .ant-table-cell {
+  overflow-wrap: anywhere;
+}
+.mobile-clients {
+  display: none;
+}
+.query-loading {
+  display: grid;
+  place-items: center;
+  min-height: 160px;
+}
+.pagination-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+}
+.client-card {
+  padding: 20px 0;
+  border-bottom: 1px solid #e5eaf0;
+}
+.client-card p {
+  margin: 10px 0;
+  font-size: 14px;
+}
+.client-card-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.client-card-heading > a,
+.client-card-heading > strong {
+  min-width: 0;
+}
+.client-card-heading .ant-tag {
+  flex-shrink: 0;
+  margin: 0;
+}
+.detail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.detail-stack .page-heading {
+  margin-bottom: 0;
+}
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: start;
+}
+.financial-grid,
+.history-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.financial-item {
+  background: #f5f7fb;
+  padding: 20px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.financial-item span {
+  display: block;
+  font-size: 13px;
+  color: #526681;
+  margin-bottom: 8px;
+}
+.financial-item strong {
+  font-size: clamp(20px, 2vw, 26px);
+}
+.history-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.history-grid .ant-card {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ant-descriptions-item-content {
+  overflow-wrap: anywhere;
+}
+.preserve-lines {
+  white-space: pre-wrap;
+}
+@media (max-width: 1199px) {
+  .desktop-clients {
+    display: none;
+  }
+  .mobile-clients {
+    display: block;
+  }
+}
+@media (max-width: 991px) {
+  .desktop-sidebar {
+    display: none;
+  }
+  .mobile-menu.ant-btn {
+    display: inline-flex;
+  }
+  .app-header {
+    padding-inline: 20px;
+  }
+  .app-content {
+    padding: 24px;
+  }
+}
+@media (max-width: 600px) {
+  .app-header {
+    padding-inline: 16px;
+  }
+  .header-navigation,
+  .header-user {
+    gap: 8px;
+  }
+  .header-navigation > .ant-typography {
+    display: none;
+  }
+  .user-name {
+    max-width: 145px;
+  }
+  .app-content {
+    padding: 20px 16px;
+  }
+  .page-heading {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .app-content .ant-card-body {
+    padding: 16px;
+  }
+  .financial-grid,
+  .history-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .financial-item {
+    padding: 16px;
+  }
+  .ant-btn {
+    min-height: 40px;
+  }
+  .ant-input {
+    min-height: 40px;
+  }
+  .pagination-row {
+    flex-direction: column;
+    align-items: start;
+  }
+  .app-content .ant-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+}
+
+.desktop-vendas .ant-table-cell,
+.sale-form,
+.detail-stack .ant-list-item,
+.detail-stack .ant-alert {
+  overflow-wrap: anywhere;
+}
+.mobile-vendas {
+  display: none;
+}
+.sale-filter,
+.sale-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+.sale-filter {
+  max-width: 680px;
+}
+.sale-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  max-width: 900px;
+}
+.sale-form-wide {
+  grid-column: 1 / -1;
+}
+.sale-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sale-schedule {
+  max-height: 19rem;
+  overflow: auto;
+  padding-inline-start: 32px;
+}
+.sale-schedule li {
+  padding-block: 6px;
+}
+.sale-schedule li > span {
+  display: inline-block;
+  margin-inline-end: 12px;
+}
+.sale-card-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.sale-card-values strong {
+  display: block;
+}
+.cliente-select-pages {
+  padding: 8px 4px 4px;
+}
+
+@media (max-width: 991px) {
+  .desktop-vendas {
+    display: none;
+  }
+  .mobile-vendas {
+    display: grid;
+  }
+}
+@media (max-width: 600px) {
+  .sale-filter,
+  .sale-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sale-form-actions > .ant-btn {
+    flex: 1 1 auto;
+  }
+}
+
+.ant-modal .sale-schedule {
+  max-height: 10rem;
+}
