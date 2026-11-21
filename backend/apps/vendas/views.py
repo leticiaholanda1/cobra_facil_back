@@ -9,8 +9,10 @@ from apps.financeiro.serializers import ParcelaSerializer
 from apps.financeiro.services import anotacao_pago
 
 from .models import Venda
-from .serializers import VendaCreateSerializer, VendaSerializer
-from .services import cancelar_venda, registrar_venda
+from .serializers import (
+    VendaCreateSerializer, VendaSerializer, VendaSimulacaoInputSerializer, VendaSimulacaoSerializer,
+)
+from .services import cancelar_venda, registrar_venda, simular_venda
 
 
 class VendaViewSet(FinanceiroAPIMixin, mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -37,6 +39,15 @@ class VendaViewSet(FinanceiroAPIMixin, mixins.ListModelMixin, mixins.RetrieveMod
         data["cliente_id"] = data.pop("cliente")
         venda = executar_servico(registrar_venda, usuario=request.user, **data)
         return Response(VendaSerializer(venda).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=["post"])
+    def simular(self, request):
+        serializer = VendaSimulacaoInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        data["cliente_id"] = data.pop("cliente")
+        plano = executar_servico(simular_venda, usuario=request.user, **data)
+        return Response(VendaSimulacaoSerializer(plano).data)
 
     @action(detail=True, methods=["post"])
     def cancelar(self, request, pk=None):

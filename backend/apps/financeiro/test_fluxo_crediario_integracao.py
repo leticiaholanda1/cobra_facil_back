@@ -54,7 +54,7 @@ class FluxoCrediarioIntegracaoTests(TransactionTestCase):
             "cliente": self.cliente.pk,
             "itens": [{"descricao": "Geladeira", "quantidade": 1, "valor_unitario": "2400.00"}],
             "valor_total": "2400.00", "valor_entrada": "400.00", "forma_entrada": "pix",
-            "quantidade_parcelas": 4, "primeiro_vencimento": "2026-12-10",
+            "quantidade_parcelas": 4, "primeiro_vencimento": "2026-12-07",
             "chave_idempotencia": str(uuid4()),
         }
 
@@ -83,7 +83,7 @@ class FluxoCrediarioIntegracaoTests(TransactionTestCase):
         self.assertEqual([p.numero for p in parcelas], [1, 2, 3, 4])
         self.assertEqual(len({p.pk for p in parcelas}), 4)
         self.assertEqual([p.vencimento for p in parcelas], [
-            date(2026, 12, 10), date(2027, 1, 10), date(2027, 2, 10), date(2027, 3, 10),
+            date(2026, 12, 7), date(2027, 1, 7), date(2027, 2, 7), date(2027, 3, 7),
         ])
         for parcela in parcelas:
             self.assertIsInstance(parcela.valor_original, Decimal)

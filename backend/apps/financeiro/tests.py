@@ -108,13 +108,13 @@ class PagamentoServiceTests(VendaFixtureMixin, TestCase):
             self.pagar(self.parcela)
 
     def test_datas_e_situacao_vencida_prevalece_sobre_parcial(self):
-        vencida = self.venda(primeiro_vencimento=timezone.localdate() - timedelta(days=1)).parcelas.first()
+        vencida = self.venda(data_venda=timezone.localdate() - timedelta(days=31)).parcelas.first()
         self.assertEqual(vencida.status, "vencida")
         self.pagar(vencida, "200.00")
         self.assertEqual(vencida.status, "vencida")
         self.pagar(vencida, "300.00")
         self.assertEqual(vencida.status, "paga")
-        hoje = self.venda(primeiro_vencimento=timezone.localdate()).parcelas.first()
+        hoje = self.venda(data_venda=timezone.localdate() - timedelta(days=30)).parcelas.first()
         self.assertEqual(hoje.status, "pendente")
 
     def test_data_pagamento_futura_bloqueada(self):
@@ -250,7 +250,7 @@ class FinanceiroAPITests(VendaFixtureMixin, APITestCase):
         self.assertEqual(self.client.get(reverse("cliente-resumo-financeiro", args=[999999])).status_code, 404)
 
     def test_filtros_parcelas_e_contagens_resumo(self):
-        outra = self.venda(primeiro_vencimento=timezone.localdate() - timedelta(days=1)).parcelas.first()
+        outra = self.venda(data_venda=timezone.localdate() - timedelta(days=31)).parcelas.first()
         self.pagar(outra, "200.00")
         self.pagar(self.parcela, "500.00")
         url = reverse("parcela-list")
@@ -309,9 +309,10 @@ class FinanceiroAPITests(VendaFixtureMixin, APITestCase):
         self.assertEqual(client.get(self.url).status_code, 200)
 
     def test_paginacao_parcelas(self):
-        self.venda(quantidade_parcelas=26)
+        for _ in range(3):
+            self.venda(quantidade_parcelas=9)
         response = self.client.get(reverse("parcela-list"))
-        self.assertEqual(response.data["count"], 30)
+        self.assertEqual(response.data["count"], 31)
         self.assertEqual(len(response.data["results"]), 25)
         self.assertIsNotNone(response.data["next"])
 

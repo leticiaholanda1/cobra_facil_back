@@ -42,6 +42,14 @@ class Venda(RegistroFinanceiro):
             models.CheckConstraint(condition=(Q(status="ativa", cancelada_em__isnull=True, cancelada_por__isnull=True, motivo_cancelamento="") | (Q(status="cancelada", cancelada_em__isnull=False, cancelada_por__isnull=False) & ~Q(motivo_cancelamento=""))), name="venda_cancelamento_rastreavel"),
         ]
 
+    @property
+    def parcelas_futuras(self):
+        return self.quantidade_parcelas
+
+    @property
+    def total_vezes(self):
+        return self.quantidade_parcelas + int(self.valor_entrada > 0)
+
     def __str__(self):
         return f"Venda {self.pk} — {self.cliente}"
 

@@ -1,5 +1,5 @@
 import calendar
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_DOWN
 from uuid import uuid4
 
@@ -17,6 +17,10 @@ from apps.financeiro.models import Pagamento, Parcela
 from .models import ItemVenda, Venda
 
 
+LIMITE_VEZES = 10
+LIMIAR_ENTRADA_OBRIGATORIA = 5600
+
+
 def vencimento_mensal(primeiro, offset):
     """Anchor every due date on the original day, clamped to the month's last day."""
     month_index = primeiro.year * 12 + primeiro.month - 1 + offset
@@ -25,12 +29,7 @@ def vencimento_mensal(primeiro, offset):
     return date(year, month, min(primeiro.day, calendar.monthrange(year, month)[1]))
 
 
-@transaction.atomic
-def registrar_venda(*, cliente_id, itens, valor_entrada, quantidade_parcelas,
-                    usuario, chave_idempotencia, primeiro_vencimento=None,
-                    valor_total=None, data_venda=None, forma_entrada=None, observacoes=""):
-    exigir_usuario(usuario)
-    chave = chave_uuid(chave_idempotencia)
+def _valores_venda(itens, valor_total, valor_entrada):
     if not itens:
         raise ValidationError({"itens": "Informe ao menos um item."})
     linhas = []
@@ -54,30 +53,107 @@ def registrar_venda(*, cliente_id, itens, valor_entrada, quantidade_parcelas,
     entrada = dinheiro(valor_entrada, "valor_entrada")
     if entrada < ZERO or entrada > total:
         raise ValidationError({"valor_entrada": "A entrada deve estar entre zero e o total da venda."})
-    financiado = total - entrada
-    if type(quantidade_parcelas) is not int or not 0 <= quantidade_parcelas <= 1200:
-        raise ValidationError({"quantidade_parcelas": "Informe um inteiro entre 0 e 1200."})
-    if financiado == ZERO:
-        if quantidade_parcelas != 0 or primeiro_vencimento is not None:
-            raise ValidationError({"quantidade_parcelas": "Venda à vista exige zero parcelas e nenhum vencimento."})
-    elif not quantidade_parcelas or not isinstance(primeiro_vencimento, date):
-        raise ValidationError({"primeiro_vencimento": "Venda financiada exige parcelas e primeiro vencimento."})
-    elif financiado < CENTAVO * quantidade_parcelas:
-        raise ValidationError({"quantidade_parcelas": "Não é possível gerar parcelas menores que um centavo."})
+    return linhas, total, entrada
+
+
+def _calcular_plano(total, entrada, forma_entrada, quantidade_parcelas, total_vezes,
+                    data_venda, primeiro_vencimento):
+    if total >= LIMIAR_ENTRADA_OBRIGATORIA and entrada == ZERO:
+        raise ValidationError({"valor_entrada": "Informe uma entrada para vendas a partir de R$ 5.600,00."})
     if entrada > ZERO and forma_entrada not in Pagamento.Forma.values:
         raise ValidationError({"forma_entrada": "Informe a forma de recebimento da entrada."})
     if entrada == ZERO and forma_entrada is not None:
         raise ValidationError({"forma_entrada": "Não informe forma de entrada quando a entrada for zero."})
-    if financiado:
-        try:
-            vencimento_mensal(primeiro_vencimento, quantidade_parcelas - 1)
-        except (ValueError, OverflowError):
-            raise ValidationError({"primeiro_vencimento": "O plano ultrapassa o limite de datas suportado."})
-    # Omitted sale dates remain omitted in the hash, so retries work across midnight.
-    digest = assinatura({"cliente": cliente_id, "itens": linhas, "entrada": entrada,
-                         "parcelas": quantidade_parcelas, "primeiro": primeiro_vencimento,
-                         "data": data_venda, "forma": forma_entrada, "observacoes": observacoes,
-                         "usuario": usuario.pk})
+
+    if (quantidade_parcelas is None) == (total_vezes is None):
+        raise ValidationError({"total_vezes": "Informe apenas total_vezes ou quantidade_parcelas."})
+    tem_entrada = int(entrada > ZERO)
+    campo = "total_vezes"
+    if total_vezes is None:
+        campo = "quantidade_parcelas"
+        if type(quantidade_parcelas) is not int or quantidade_parcelas < 0:
+            raise ValidationError({campo: "Informe um inteiro a partir de zero."})
+        total_vezes = quantidade_parcelas + tem_entrada
+    if type(total_vezes) is not int or not 1 <= total_vezes <= LIMITE_VEZES:
+        raise ValidationError({campo: "O total da compra deve ser de 1 a 10 vezes, incluindo a entrada."})
+
+    futuras = total_vezes - tem_entrada
+    financiado = total - entrada
+    if financiado == ZERO and futuras != 0:
+        raise ValidationError({campo: "Venda à vista é paga em uma vez, sem parcelas futuras."})
+    if financiado > ZERO and futuras == 0:
+        raise ValidationError({campo: "Informe pelo menos uma parcela futura para financiar o saldo."})
+    if financiado < CENTAVO * futuras:
+        raise ValidationError({campo: "Não é possível gerar parcelas menores que um centavo."})
+
+    if data_venda is not None and type(data_venda) is not date:
+        raise ValidationError({"data_venda": "Informe uma data de compra válida."})
+    data_venda = data_venda or timezone.localdate()
+    try:
+        primeiro = data_venda + timedelta(days=30) if futuras else None
+        vencimentos = [vencimento_mensal(primeiro, index) for index in range(futuras)]
+    except (ValueError, OverflowError):
+        raise ValidationError({"data_venda": "O plano ultrapassa o limite de datas suportado."})
+    if primeiro_vencimento is not None and (
+        type(primeiro_vencimento) is not date or primeiro_vencimento != primeiro
+    ):
+        raise ValidationError({"primeiro_vencimento": (
+            "O primeiro vencimento deve ser 30 dias corridos após a compra."
+            if futuras else "Venda à vista não possui vencimento."
+        )})
+
+    parcelas = []
+    if futuras:
+        base = (financiado / futuras).quantize(CENTAVO, rounding=ROUND_DOWN)
+        parcelas = [
+            {
+                "numero": numero,
+                "vencimento": vencimento,
+                "valor_original": base if numero < futuras else financiado - base * (futuras - 1),
+            }
+            for numero, vencimento in enumerate(vencimentos, start=1)
+        ]
+    return {
+        "data_venda": data_venda,
+        "valor_total": total,
+        "valor_entrada": entrada,
+        "valor_financiado": financiado,
+        "total_vezes": total_vezes,
+        "parcelas_futuras": futuras,
+        "primeiro_vencimento": primeiro,
+        "parcelas": parcelas,
+    }
+
+
+def simular_venda(*, cliente_id, itens, valor_entrada, usuario, quantidade_parcelas=None,
+                  total_vezes=None, primeiro_vencimento=None, valor_total=None,
+                  data_venda=None, forma_entrada=None, observacoes=""):
+    exigir_usuario(usuario)
+    _, total, entrada = _valores_venda(itens, valor_total, valor_entrada)
+    if not Cliente.objects.filter(pk=cliente_id, ativo=True).exists():
+        raise ValidationError({"cliente": "Selecione um cliente existente e ativo."})
+    plano = _calcular_plano(total, entrada, forma_entrada, quantidade_parcelas, total_vezes,
+                            data_venda, primeiro_vencimento)
+    return {**plano, "observacoes": observacoes}
+
+
+@transaction.atomic
+def registrar_venda(*, cliente_id, itens, valor_entrada, usuario, chave_idempotencia,
+                    quantidade_parcelas=None, total_vezes=None, primeiro_vencimento=None,
+                    valor_total=None, data_venda=None, forma_entrada=None, observacoes=""):
+    exigir_usuario(usuario)
+    chave = chave_uuid(chave_idempotencia)
+    linhas, total, entrada = _valores_venda(itens, valor_total, valor_entrada)
+    # Preserve the legacy hash and keep omitted dates stable across midnight.
+    dados_assinatura = {
+        "cliente": cliente_id, "itens": linhas, "entrada": entrada,
+        "parcelas": quantidade_parcelas, "primeiro": primeiro_vencimento,
+        "data": data_venda, "forma": forma_entrada, "observacoes": observacoes,
+        "usuario": usuario.pk,
+    }
+    if total_vezes is not None:
+        dados_assinatura["total_vezes"] = total_vezes
+    digest = assinatura(dados_assinatura)
     try:
         cliente = Cliente.objects.select_for_update().get(pk=cliente_id)
     except Cliente.DoesNotExist:
@@ -87,10 +163,13 @@ def registrar_venda(*, cliente_id, itens, valor_entrada, quantidade_parcelas,
         return conferir_repeticao(anterior, digest)
     if not cliente.ativo:
         raise ValidationError({"cliente": "O cliente deve estar ativo para registrar uma venda."})
+    plano = _calcular_plano(total, entrada, forma_entrada, quantidade_parcelas, total_vezes,
+                            data_venda, primeiro_vencimento)
     venda, nova = salvar_idempotente(Venda(
-        cliente=cliente, valor_total=total, valor_entrada=entrada, valor_financiado=financiado,
-        quantidade_parcelas=quantidade_parcelas, primeiro_vencimento=primeiro_vencimento,
-        data_venda=data_venda or timezone.localdate(), observacoes=observacoes,
+        cliente=cliente, valor_total=total, valor_entrada=entrada,
+        valor_financiado=plano["valor_financiado"], quantidade_parcelas=plano["parcelas_futuras"],
+        primeiro_vencimento=plano["primeiro_vencimento"], data_venda=plano["data_venda"],
+        observacoes=observacoes,
         responsavel=usuario, chave_idempotencia=chave, requisicao_hash=digest,
     ))
     if not nova:
@@ -103,13 +182,8 @@ def registrar_venda(*, cliente_id, itens, valor_entrada, quantidade_parcelas,
             forma_pagamento=forma_entrada, responsavel=usuario,
             chave_idempotencia=uuid4(), requisicao_hash=digest,
         ).save(_via_servico=True)
-    if financiado:
-        base = (financiado / quantidade_parcelas).quantize(CENTAVO, rounding=ROUND_DOWN)
-        for index in range(quantidade_parcelas):
-            valor = base if index < quantidade_parcelas - 1 else financiado - base * (quantidade_parcelas - 1)
-            Parcela(venda=venda, numero=index + 1,
-                    vencimento=vencimento_mensal(primeiro_vencimento, index),
-                    valor_original=valor).save(_via_servico=True)
+    for parcela in plano["parcelas"]:
+        Parcela(venda=venda, **parcela).save(_via_servico=True)
     return venda
 
 

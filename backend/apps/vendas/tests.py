@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 from uuid import uuid4
@@ -7,9 +7,11 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
-from rest_framework.test import APITestCase
+from django.utils import timezone
+from rest_framework.test import APIClient, APITestCase
 
 from apps.clientes.models import Cliente
+from apps.financeiro.domain import assinatura
 from apps.financeiro.models import Pagamento, Parcela
 from apps.financeiro.services import estornar_pagamento, registrar_pagamento
 
@@ -28,7 +30,7 @@ class VendaFixtureMixin:
             "cliente_id": self.cliente.pk,
             "itens": [{"descricao": "Geladeira", "quantidade": 1, "valor_unitario": "2400.00"}],
             "valor_entrada": "400.00", "forma_entrada": "pix", "quantidade_parcelas": 4,
-            "primeiro_vencimento": date(2030, 1, 31), "usuario": self.user,
+            "data_venda": date(2030, 1, 1), "usuario": self.user,
             "chave_idempotencia": uuid4(), **kwargs,
         }
 
@@ -93,12 +95,14 @@ class VendaServiceTests(VendaFixtureMixin, TestCase):
     def test_venda_a_vista(self):
         venda = self.venda(valor_entrada="2400.00", quantidade_parcelas=0, primeiro_vencimento=None)
         self.assertEqual(venda.valor_financiado, Decimal("0.00"))
+        self.assertEqual(venda.total_vezes, 1)
+        self.assertIsNone(venda.primeiro_vencimento)
         self.assertFalse(venda.parcelas.exists())
         self.assertEqual(venda.pagamentos.get().valor, Decimal("2400.00"))
 
     def test_plano_invalido(self):
         for changes in ({"quantidade_parcelas": 0}, {"quantidade_parcelas": -1},
-                        {"primeiro_vencimento": None}, {"quantidade_parcelas": 1201},
+                        {"primeiro_vencimento": date(2030, 1, 30)}, {"quantidade_parcelas": 1201},
                         {"valor_entrada": "2400.00"}, {"forma_entrada": None}):
             with self.subTest(changes=changes), self.assertRaises(ValidationError):
                 self.venda(**changes)
@@ -187,6 +191,7 @@ class VendaAPITests(VendaFixtureMixin, APITestCase):
         super().setUp()
         self.client.force_authenticate(self.user)
         self.url = reverse("venda-list")
+        self.simulacao = reverse("venda-simular")
 
     def payload(self, **changes):
         data = self.dados_venda()
@@ -241,5 +246,182 @@ class VendaAPITests(VendaFixtureMixin, APITestCase):
     def test_permissoes_e_sessao(self):
         self.client.force_authenticate(user=None)
         self.assertEqual(self.client.get(self.url).status_code, 403)
+        simular = self.payload()
+        simular.pop("chave_idempotencia")
+        self.assertEqual(self.client.post(self.simulacao, simular, format="json").status_code, 403)
         self.client.force_login(self.user)
         self.assertEqual(self.client.get(self.url).status_code, 200)
+        client = APIClient(enforce_csrf_checks=True)
+        client.force_login(self.user)
+        self.assertEqual(client.post(self.simulacao, simular, format="json").status_code, 403)
+
+    def payload_comercial(self, total, entrada, vezes, **extras):
+        data = self.payload(
+            itens=[{"descricao": "Compra", "quantidade": 1, "valor_unitario": total}],
+            valor_entrada=entrada, forma_entrada="pix" if Decimal(entrada) else None,
+            total_vezes=vezes, **extras,
+        )
+        data.pop("quantidade_parcelas")
+        return data
+
+    def test_simulacao_e_gravacao_dos_planos_comerciais(self):
+        for total, entrada, futuras in (
+            ("5599.99", "0.00", 10),
+            ("5600.00", "0.01", 9),
+            ("6000.00", "600.00", 9),
+        ):
+            with self.subTest(total=total, entrada=entrada):
+                data = self.payload_comercial(total, entrada, 10, data_venda="2027-01-31",
+                                              observacoes="Condições combinadas")
+                preview = self.client.post(
+                    self.simulacao, {k: v for k, v in data.items() if k != "chave_idempotencia"},
+                    format="json",
+                )
+                self.assertEqual(preview.status_code, 200, preview.data)
+                plano = preview.data
+                self.assertFalse(Venda.objects.filter(chave_idempotencia=data["chave_idempotencia"]).exists())
+                self.assertEqual(plano["total_vezes"], 10)
+                self.assertEqual(plano["parcelas_futuras"], futuras)
+                self.assertEqual(plano["primeiro_vencimento"], "2027-03-02")
+                self.assertEqual(plano["observacoes"], "Condições combinadas")
+
+                resposta = self.client.post(self.url, {
+                    **data, "data_venda": plano["data_venda"],
+                    "primeiro_vencimento": plano["primeiro_vencimento"],
+                }, format="json")
+                self.assertEqual(resposta.status_code, 201, resposta.data)
+                for campo in plano.keys() - {"parcelas"}:
+                    self.assertEqual(resposta.data[campo], plano[campo])
+                venda = Venda.objects.get(pk=resposta.data["id"])
+                parcelas = list(venda.parcelas.order_by("numero"))
+                self.assertEqual(resposta.data["quantidade_parcelas"], futuras)
+                self.assertEqual(len(parcelas), futuras)
+                self.assertEqual(sum(p.valor_original for p in parcelas), Decimal(total) - Decimal(entrada))
+                self.assertEqual(plano["parcelas"], [
+                    {"numero": p.numero, "vencimento": p.vencimento.isoformat(),
+                     "valor_original": str(p.valor_original)} for p in parcelas
+                ])
+                if Decimal(entrada):
+                    self.assertEqual(venda.pagamentos.get(tipo="entrada").valor, Decimal(entrada))
+                else:
+                    self.assertFalse(venda.pagamentos.exists())
+                if total == "6000.00":
+                    self.assertEqual([p.valor_original for p in parcelas], [Decimal("600.00")] * 9)
+
+    def test_http_nao_contorna_regras_de_venda(self):
+        casos = [
+            (self.payload_comercial("5600.00", "0.00", 10), "valor_entrada"),
+            (self.payload_comercial("100.00", "0.00", 11), "total_vezes"),
+            (self.payload(quantidade_parcelas=10), "quantidade_parcelas"),
+            (self.payload(total_vezes=4), "total_vezes"),
+            (self.payload(primeiro_vencimento="2030-02-01"), "primeiro_vencimento"),
+            (self.payload(data_venda="2027-02-29"), "data_venda"),
+            (self.payload(data_venda="9999-12-15"), "data_venda"),
+            (self.payload(forma_entrada=None), "forma_entrada"),
+            (self.payload(parcelas_futuras=1), "parcelas_futuras"),
+            (self.payload(cliente_de_confianca=True), "cliente_de_confianca"),
+        ]
+        for data, campo in casos:
+            with self.subTest(campo=campo, data=data):
+                for endpoint in (self.url, self.simulacao):
+                    payload = dict(data)
+                    if endpoint == self.simulacao:
+                        payload.pop("chave_idempotencia")
+                    resposta = self.client.post(endpoint, payload, format="json")
+                    self.assertEqual(resposta.status_code, 400, resposta.data)
+                    self.assertIn(campo, resposta.data)
+        self.assertFalse(Venda.objects.exists())
+        self.assertFalse(Pagamento.objects.exists())
+        self.assertFalse(Parcela.objects.exists())
+
+    def test_datas_corridas_ancoragem_e_venda_retroativa(self):
+        for compra, esperado in (
+            ("2027-01-31", ["2027-03-02", "2027-04-02", "2027-05-02", "2027-06-02"]),
+            ("2028-01-31", ["2028-03-01", "2028-04-01", "2028-05-01", "2028-06-01"]),
+            ("2028-02-29", ["2028-03-30", "2028-04-30", "2028-05-30", "2028-06-30"]),
+            ("2027-03-01", ["2027-03-31", "2027-04-30", "2027-05-31", "2027-06-30"]),
+            ("2024-04-30", ["2024-05-30", "2024-06-30", "2024-07-30", "2024-08-30"]),
+        ):
+            with self.subTest(compra=compra):
+                data = self.payload_comercial("100.00", "10.00", 5, data_venda=compra)
+                resposta = self.client.post(self.url, data, format="json")
+                self.assertEqual(resposta.status_code, 201, resposta.data)
+                self.assertEqual([p["vencimento"] for p in resposta.data["parcelas"]], esperado)
+                if compra == "2024-04-30":
+                    venda = Venda.objects.get(pk=resposta.data["id"])
+                    self.assertEqual(venda.parcelas.first().status, "vencida")
+                    self.assertGreater(timezone.localtime(venda.pagamentos.get().data_pagamento).date(),
+                                       venda.data_venda)
+
+    def test_simulacao_preserva_data_efetiva_apos_meia_noite_em_fortaleza(self):
+        data = self.payload_comercial("100.00", "0.00", 3)
+        data.pop("data_venda")
+        chave = data.pop("chave_idempotencia")
+        with timezone.override("America/Fortaleza"), patch(
+            "django.utils.timezone.now", return_value=datetime(2027, 2, 1, 2, 59, tzinfo=UTC),
+        ):
+            plano = self.client.post(self.simulacao, data, format="json").data
+        self.assertEqual(plano["data_venda"], "2027-01-31")
+        self.assertEqual(plano["primeiro_vencimento"], "2027-03-02")
+        with timezone.override("America/Fortaleza"), patch(
+            "django.utils.timezone.now", return_value=datetime(2027, 2, 1, 3, 1, tzinfo=UTC),
+        ):
+            novo_plano = self.client.post(self.simulacao, data, format="json").data
+            self.assertEqual(novo_plano["data_venda"], "2027-02-01")
+            resposta = self.client.post(self.url, {
+                **data, "chave_idempotencia": chave, "data_venda": plano["data_venda"],
+                "primeiro_vencimento": plano["primeiro_vencimento"],
+            }, format="json")
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        self.assertEqual(resposta.data["data_venda"], plano["data_venda"])
+        self.assertEqual([p["valor_original"] for p in resposta.data["parcelas"]],
+                         ["33.33", "33.33", "33.34"])
+
+    def test_leitura_e_repeticao_da_venda_legada_com_onze_vezes(self):
+        primeiro = date(2030, 1, 31)
+        linha = {
+            "descricao": "Geladeira", "quantidade": 1, "valor_unitario": Decimal("2400.00"),
+            "valor_total": Decimal("2400.00"), "observacoes": "",
+        }
+        chave = uuid4()
+        digest = assinatura({
+            "cliente": self.cliente.pk, "itens": [linha], "entrada": Decimal("400.00"),
+            "parcelas": 10, "primeiro": primeiro, "data": None, "forma": "pix",
+            "observacoes": "", "usuario": self.user.pk,
+        })
+        venda = Venda(
+            cliente=self.cliente, data_venda=date(2029, 12, 1), valor_total=Decimal("2400.00"),
+            valor_entrada=Decimal("400.00"), valor_financiado=Decimal("2000.00"),
+            quantidade_parcelas=10, primeiro_vencimento=primeiro, responsavel=self.user,
+            chave_idempotencia=chave, requisicao_hash=digest,
+        )
+        venda.save(_via_servico=True)
+        ItemVenda(venda=venda, **linha).save(_via_servico=True)
+        for index in range(10):
+            Parcela(venda=venda, numero=index + 1, vencimento=vencimento_mensal(primeiro, index),
+                    valor_original=Decimal("200.00")).save(_via_servico=True)
+        Pagamento(
+            venda=venda, tipo="entrada", valor=Decimal("400.00"), forma_pagamento="pix",
+            responsavel=self.user, chave_idempotencia=uuid4(), requisicao_hash=digest,
+        ).save(_via_servico=True)
+        self.pagar(venda.parcelas.first())
+        data = self.payload(quantidade_parcelas=10, primeiro_vencimento=primeiro, chave_idempotencia=chave)
+        data.pop("data_venda")
+        url = reverse("venda-detail", args=[venda.pk])
+        anterior = self.client.get(url).data
+        resposta = self.client.post(self.url, data, format="json")
+        self.assertEqual(resposta.status_code, 201, resposta.data)
+        self.assertEqual(resposta.data, anterior)
+        self.assertEqual(resposta.data["total_vezes"], 11)
+        self.assertEqual(resposta.data["quantidade_parcelas"], 10)
+        self.assertEqual(resposta.data["parcelas_futuras"], 10)
+        self.assertEqual(resposta.data["parcelas"][0]["vencimento"], primeiro.isoformat())
+        self.assertEqual(resposta.data["parcelas"][0]["valor_pago"], "100.00")
+        self.assertEqual(Venda.objects.count(), 1)
+        self.assertEqual(Pagamento.objects.count(), 2)
+        self.assertEqual(Parcela.objects.count(), 10)
+        self.assertEqual(self.client.post(self.url, {**data, "chave_idempotencia": uuid4()},
+                                          format="json").status_code, 400)
+        outro = get_user_model().objects.create_user(username="outro-operador")
+        self.client.force_authenticate(outro)
+        self.assertEqual(self.client.post(self.url, data, format="json").status_code, 400)

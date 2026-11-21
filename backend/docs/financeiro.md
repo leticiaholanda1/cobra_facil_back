@@ -19,10 +19,10 @@ Relacionamentos protegidos com `PROTECT`: Cliente → Venda → ItemVenda/Parcel
 - Venda precisa de itens com descrição, quantidade inteira positiva e preço positivo. O backend calcula totais; `valor_total`, quando enviado, serve apenas para conferir a soma dos itens.
 - `valor_financiado`, valores de itens, saldos, usuário responsável e estados não são aceitos como campos de escrita.
 - A entrada é um Pagamento de tipo `entrada`, criado na mesma transação da venda, com forma de recebimento e responsável. Não integra pagamentos das parcelas.
-- À vista: entrada igual ao total, quantidade de parcelas zero, primeiro vencimento ausente ou `null`. Não há parcelas de valor zero.
-- Financiada: saldo positivo, 1 a 1200 parcelas e primeiro vencimento obrigatório. O limite de 1200 evita geração de planos excessivos. Cada parcela precisa valer ao menos R$ 0,01.
-- A divisão trunca para centavos e deixa a diferença na última parcela: R$ 100,00 / 3 = R$ 33,33 + R$ 33,33 + R$ 33,34.
-- Vencimentos usam meses de calendário, com o dia original como âncora. 31/jan → 28 ou 29/fev → 31/mar → 30/abr. Não são intervalos de 30 dias.
+- A entrada é opcional abaixo de R$ 5.600,00. A partir desse valor, envie uma entrada maior que zero. Entrada positiva exige `forma_entrada`.
+- O limite de novas vendas é de 10 vezes no total. A entrada conta como uma vez. Sem entrada, 10 vezes geram dez parcelas futuras. Com entrada, geram nove. À vista, o total é pago em uma vez, sem parcelas futuras e com vencimento nulo.
+- Cada parcela vale pelo menos R$ 0,01. A divisão trunca para centavos e deixa a diferença na última parcela. R$ 100,00 em três parcelas resulta em R$ 33,33, R$ 33,33 e R$ 33,34.
+- A primeira parcela vence 30 dias corridos após a data da compra, inclusive em vendas retroativas. Se a data for omitida, o Django usa `timezone.localdate()` em `America/Fortaleza`. As parcelas seguintes avançam por mês de calendário, com o dia do primeiro vencimento como âncora. O dia é limitado ao fim do mês e a âncora é retomada no mês seguinte.
 - Uma parcela vencida continua vencida mesmo após pagamento parcial. Vencimento hoje ainda não é atraso. Datas usam `timezone.localdate()` e o fuso já configurado no Django.
 - Valor pago, saldo, situação e quitação são derivados dos pagamentos válidos. Estorno retira o pagamento desses cálculos e reabre a parcela quando necessário.
 - Datas de pagamento podem ser informadas com fuso, sem data futura; quando omitidas, o backend registra o instante atual. A data de criação preserva quando o lançamento entrou no sistema.
@@ -50,11 +50,12 @@ Permissões seguem Clientes: qualquer usuário ativo autenticado pode consultar 
 
 ## API
 
-Autenticação por sessão Django preservada. Faça login em `/admin/` com o usuário existente. No mesmo navegador, a API navegável utiliza a sessão. Escritas precisam do cookie de sessão e token CSRF; no futuro frontend, envie `X-CSRFToken`. Não há autenticação por senha em cabeçalhos ou novos tokens.
+Autenticação por sessão Django preservada. A SPA usa os endpoints `/api/auth/csrf/`, `/api/auth/login/`, `/api/auth/me/` e `/api/auth/logout/`. Escritas exigem cookie de sessão e `X-CSRFToken`. O admin continua disponível. Consulte [autenticação](autenticacao.md) para configuração, testes e a restrição de uma única loja por base: os responsáveis registrados nos lançamentos não isolam dados por loja.
 
 | Método | Endpoint |
 |---|---|
 | GET, POST | `/api/vendas/` |
+| POST | `/api/vendas/simular/` |
 | GET | `/api/vendas/{id}/` |
 | POST | `/api/vendas/{id}/cancelar/` |
 | GET | `/api/vendas/{id}/parcelas/` |
@@ -74,6 +75,16 @@ Filtros:
 - Pagamentos: `cliente`, `venda`, `parcela`, `tipo=entrada|parcela`, `status=valido|estornado`, `data_inicio`, `data_fim` (data do pagamento no fuso configurado).
 - Datas no formato `AAAA-MM-DD`; limites inclusivos. `page=2` para avançar.
 
+### Simulação, criação e histórico
+
+`POST /api/vendas/simular/` recebe os mesmos campos da criação, exceto `chave_idempotencia`. Responde 200 sem gravar lançamentos, com a data efetiva da compra, os valores de total, entrada e saldo financiado, `total_vezes`, `parcelas_futuras`, `primeiro_vencimento`, `observacoes` e as parcelas com `numero`, `vencimento` e `valor_original`.
+
+Envie **um** dos campos de contagem em ambos os endpoints. `total_vezes` inclui a entrada quando positiva. O campo legado `quantidade_parcelas` indica apenas as parcelas do saldo financiado. Quando enviado, `primeiro_vencimento` deve coincidir com a data calculada pelo Django. Ao confirmar, reaproveite a `data_venda` efetiva da simulação para fixar o plano mesmo se o dia virar.
+
+A criação responde 201 com o registro persistido. As respostas de venda incluem `total_vezes` e `parcelas_futuras` e mantêm `quantidade_parcelas` com o significado original. O total continua refletindo o plano contratado depois de um estorno. Vendas históricas continuam exibindo suas datas e parcelas registradas, inclusive quando o total ultrapassa dez vezes. Repetições idênticas, com a chave e o usuário originais, retornam o registro existente antes das validações comerciais de uma nova venda.
+
+A entrada mínima de 10% e as exceções comerciais negociadas seguem pendentes de decisão da loja.
+
 ## Testar o fluxo pela API
 
 Use um cliente ativo real já existente. Os exemplos abaixo são apenas documentação; não são inseridos automaticamente no banco.
@@ -87,8 +98,8 @@ Use um cliente ativo real já existente. Os exemplos abaixo são apenas document
   "valor_total": "2400.00",
   "valor_entrada": "400.00",
   "forma_entrada": "pix",
-  "quantidade_parcelas": 4,
-  "primeiro_vencimento": "2026-12-10",
+  "total_vezes": 5,
+  "data_venda": "2026-11-07",
   "chave_idempotencia": "a94d7a6b-c76e-40a7-952e-93ea2837b32b"
 }
 ```
@@ -101,6 +112,9 @@ A resposta 201 inclui IDs, itens e quatro parcelas de R$ 500,00. Trecho ilustrat
   "valor_total": "2400.00",
   "valor_entrada": "400.00",
   "valor_financiado": "2000.00",
+  "total_vezes": 5,
+  "parcelas_futuras": 4,
+  "primeiro_vencimento": "2026-12-07",
   "status": "ativa",
   "parcelas": [{"id": 1, "numero": 1, "valor_original": "500.00", "valor_pago": "0.00", "saldo_restante": "500.00", "status": "pendente"}]
 }
@@ -165,3 +179,11 @@ Inspecione sempre o plano antes de aplicar. As migrações desta tarefa criam so
 - `manage.py test --noinput`: 85 testes aprovados (57 novos e os 28 de Clientes). Testes de concorrência executados no PostgreSQL, sem pulos.
 - Banco de testes separado criado e removido pelo Django; nenhum dado fictício inserido no banco principal.
 - Configurações, `.env`, Docker, migração de Clientes e módulo de cobranças preservados. Nenhum commit ou push realizado.
+
+## Validação da Etapa 03.4.1 — Fase B1
+
+- 113 testes Django passaram com PostgreSQL isolado e Chromium, incluindo autenticação, clientes e vendas com a API real.
+- Passaram os testes de frontend de autenticação, clientes e vendas, incluindo três testes unitários do formulário. Lint, build e formatação passaram. O Vite manteve o aviso de tamanho do bundle.
+- Formulário e confirmação foram verificados em 360, 390, 768, 1024 e 1440 px. As capturas da confirmação com API real estão em `frontend/tests/artifacts/vendas-confirmacao-real-{390,1440}.png`.
+- No navegador com a API real, a venda de R$ 6.000,00 em dez vezes registrou uma entrada PIX de R$ 600,00 e nove parcelas de R$ 600,00. Para a compra de 31/01/2027, os vencimentos foram de 02/03/2027 a 02/11/2027.
+- `makemigrations --check --dry-run` confirmou que não há alterações de esquema. Uma comparação em leitura das tabelas de vendas, itens, parcelas e pagamentos antes e depois das verificações confirmou a integridade dos registros do banco principal.
